@@ -4,9 +4,13 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <limits>
+#include <sstream>
 #include <unordered_map>
 
 namespace teasar {
@@ -900,20 +904,252 @@ TriangleMesh build_hybrid_neuron_mesh(const std::vector<SWCNode>& swc,
     return out_mesh;
 }
 
+namespace {
+
+bool sanitize_mesh_for_export(const TriangleMesh& mesh,
+                              TriangleMesh& out_um,
+                              std::vector<Vec3f>& out_norms) {
+    out_um.vertices.clear();
+    out_um.faces.clear();
+    out_norms.clear();
+
+    const std::size_t nv = mesh.vertices.size();
+    const std::size_t nf = mesh.faces.size();
+    if (nv == 0 || nf == 0) {
+        return false;
+    }
+
+    constexpr uint32_t kInvalid = std::numeric_limits<uint32_t>::max();
+    std::vector<uint32_t> remap(nv, kInvalid);
+    std::vector<Vec3f> tmp_verts;
+    tmp_verts.reserve(nv);
+    for (std::size_t i = 0; i < nv; ++i) {
+        const Vec3f& v = mesh.vertices[i];
+        if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) {
+            continue;
+        }
+        remap[i] = static_cast<uint32_t>(tmp_verts.size());
+        tmp_verts.push_back({v.x * 1e-3f, v.y * 1e-3f, v.z * 1e-3f});
+    }
+
+    std::vector<std::array<uint32_t, 3>> tmp_faces;
+    tmp_faces.reserve(nf);
+    std::vector<uint8_t> used(tmp_verts.size(), 0);
+    for (const auto& f : mesh.faces) {
+        if (f[0] >= nv || f[1] >= nv || f[2] >= nv) {
+            continue;
+        }
+        const uint32_t a = remap[f[0]];
+        const uint32_t b = remap[f[1]];
+        const uint32_t c = remap[f[2]];
+        if (a == kInvalid || b == kInvalid || c == kInvalid) {
+            continue;
+        }
+        if (a == b || b == c || c == a) {
+            continue;
+        }
+        const Vec3f cr = (tmp_verts[b] - tmp_verts[a]).cross(tmp_verts[c] - tmp_verts[a]);
+        if (cr.norm_sq() <= 1e-18f) {
+            continue;
+        }
+        tmp_faces.push_back({a, b, c});
+        used[a] = 1;
+        used[b] = 1;
+        used[c] = 1;
+    }
+
+    if (tmp_faces.empty()) {
+        return false;
+    }
+
+    std::vector<uint32_t> compact_map(tmp_verts.size(), kInvalid);
+    out_um.vertices.reserve(tmp_verts.size());
+    for (std::size_t i = 0; i < tmp_verts.size(); ++i) {
+        if (!used[i]) {
+            continue;
+        }
+        compact_map[i] = static_cast<uint32_t>(out_um.vertices.size());
+        out_um.vertices.push_back(tmp_verts[i]);
+    }
+
+    out_um.faces.reserve(tmp_faces.size());
+    for (const auto& f : tmp_faces) {
+        out_um.faces.push_back({compact_map[f[0]], compact_map[f[1]], compact_map[f[2]]});
+    }
+
+    out_norms = compute_vertex_normals(out_um);
+    for (Vec3f& n : out_norms) {
+        if (!std::isfinite(n.x) || !std::isfinite(n.y) || !std::isfinite(n.z) || n.norm_sq() < 1e-10f) {
+            n = {0.0f, 1.0f, 0.0f};
+        }
+    }
+    return !out_um.vertices.empty() && !out_um.faces.empty();
+}
+
+std::string shell_single_quote(const std::string& s) {
+    std::string out = "'";
+    for (char c : s) {
+        if (c == '\'') {
+            out += "'\\''";
+        } else {
+            out.push_back(c);
+        }
+    }
+    out.push_back('\'');
+    return out;
+}
+
+}
+
 bool export_mesh_obj(const std::string& filepath, const TriangleMesh& mesh) {
+    TriangleMesh clean;
+    std::vector<Vec3f> norms;
+    if (!sanitize_mesh_for_export(mesh, clean, norms)) {
+        return false;
+    }
+
     std::ofstream out(filepath);
     if (!out.is_open()) {
         return false;
     }
 
-    out << std::fixed << std::setprecision(4);
-    for (const Vec3f& v : mesh.vertices) {
-        out << "v " << (v.x * 1e-3f) << ' ' << (v.y * 1e-3f) << ' ' << (v.z * 1e-3f) << '\n';
+    out << "o neuron\n";
+    out << std::fixed << std::setprecision(6);
+    for (const Vec3f& v : clean.vertices) {
+        out << "v " << v.x << ' ' << v.y << ' ' << v.z << '\n';
     }
-    for (const auto& f : mesh.faces) {
-        out << "f " << (f[0] + 1) << ' ' << (f[1] + 1) << ' ' << (f[2] + 1) << '\n';
+    for (const Vec3f& n : norms) {
+        out << "vn " << n.x << ' ' << n.y << ' ' << n.z << '\n';
+    }
+    for (const auto& f : clean.faces) {
+        const uint32_t a = f[0] + 1;
+        const uint32_t b = f[1] + 1;
+        const uint32_t c = f[2] + 1;
+        out << "f " << a << "//" << a << ' ' << b << "//" << b << ' ' << c << "//" << c << '\n';
     }
     return out.good();
+}
+
+bool export_mesh_glb(const std::string& filepath, const TriangleMesh& mesh) {
+    TriangleMesh clean;
+    std::vector<Vec3f> norms;
+    if (!sanitize_mesh_for_export(mesh, clean, norms)) {
+        return false;
+    }
+
+    const std::size_t nv = clean.vertices.size();
+    const std::size_t nf = clean.faces.size();
+
+    Vec3f mn{std::numeric_limits<float>::infinity(),
+             std::numeric_limits<float>::infinity(),
+             std::numeric_limits<float>::infinity()};
+    Vec3f mx{-std::numeric_limits<float>::infinity(),
+             -std::numeric_limits<float>::infinity(),
+             -std::numeric_limits<float>::infinity()};
+    for (const Vec3f& v : clean.vertices) {
+        mn.x = std::min(mn.x, v.x); mn.y = std::min(mn.y, v.y); mn.z = std::min(mn.z, v.z);
+        mx.x = std::max(mx.x, v.x); mx.y = std::max(mx.y, v.y); mx.z = std::max(mx.z, v.z);
+    }
+
+    const uint64_t pos_bytes64 = static_cast<uint64_t>(nv) * 3ULL * sizeof(float);
+    const uint64_t nrm_bytes64 = static_cast<uint64_t>(nv) * 3ULL * sizeof(float);
+    const uint64_t idx_bytes64 = static_cast<uint64_t>(nf) * 3ULL * sizeof(uint32_t);
+    const uint64_t bin_bytes64 = pos_bytes64 + nrm_bytes64 + idx_bytes64;
+    if (bin_bytes64 > static_cast<uint64_t>(std::numeric_limits<uint32_t>::max()) - 65536ULL) {
+        return false;
+    }
+
+    const uint32_t pos_bytes = static_cast<uint32_t>(pos_bytes64);
+    const uint32_t nrm_bytes = static_cast<uint32_t>(nrm_bytes64);
+    const uint32_t idx_bytes = static_cast<uint32_t>(idx_bytes64);
+    const uint32_t bin_bytes = static_cast<uint32_t>(bin_bytes64);
+
+    std::ostringstream js;
+    js << std::setprecision(9);
+    js << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"wintermute\"},"
+       << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+       << "\"nodes\":[{\"mesh\":0,\"name\":\"neuron\"}],"
+       << "\"meshes\":[{\"name\":\"neuron\",\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1},\"indices\":2,\"mode\":4}]}],"
+       << "\"accessors\":["
+       << "{\"bufferView\":0,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\","
+       << "\"min\":[" << mn.x << ',' << mn.y << ',' << mn.z << "],"
+       << "\"max\":[" << mx.x << ',' << mx.y << ',' << mx.z << "]},"
+       << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << nv << ",\"type\":\"VEC3\"},"
+       << "{\"bufferView\":2,\"componentType\":5125,\"count\":" << (nf * 3) << ",\"type\":\"SCALAR\"}"
+       << "],"
+       << "\"bufferViews\":["
+       << "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" << pos_bytes << ",\"target\":34962},"
+       << "{\"buffer\":0,\"byteOffset\":" << pos_bytes << ",\"byteLength\":" << nrm_bytes << ",\"target\":34962},"
+       << "{\"buffer\":0,\"byteOffset\":" << (pos_bytes + nrm_bytes) << ",\"byteLength\":" << idx_bytes << ",\"target\":34963}"
+       << "],"
+       << "\"buffers\":[{\"byteLength\":" << bin_bytes << "}]}";
+
+    std::string json_str = js.str();
+    while ((json_str.size() % 4) != 0) {
+        json_str.push_back(' ');
+    }
+
+    const uint32_t json_len = static_cast<uint32_t>(json_str.size());
+    const uint32_t total_len = 12U + 8U + json_len + 8U + bin_bytes;
+
+    std::ofstream out(filepath, std::ios::binary);
+    if (!out.is_open()) {
+        return false;
+    }
+
+    const uint32_t header[3] = {0x46546C67U, 2U, total_len};
+    const uint32_t json_hdr[2] = {json_len, 0x4E4F534AU};
+    const uint32_t bin_hdr[2] = {bin_bytes, 0x004E4942U};
+
+    out.write(reinterpret_cast<const char*>(header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(json_hdr), sizeof(json_hdr));
+    out.write(json_str.data(), static_cast<std::streamsize>(json_str.size()));
+    out.write(reinterpret_cast<const char*>(bin_hdr), sizeof(bin_hdr));
+
+    static_assert(sizeof(Vec3f) == 12);
+    static_assert(sizeof(std::array<uint32_t, 3>) == 12);
+    out.write(reinterpret_cast<const char*>(clean.vertices.data()), static_cast<std::streamsize>(pos_bytes));
+    out.write(reinterpret_cast<const char*>(norms.data()), static_cast<std::streamsize>(nrm_bytes));
+    out.write(reinterpret_cast<const char*>(clean.faces.data()), static_cast<std::streamsize>(idx_bytes));
+
+    return out.good();
+}
+
+bool verify_mesh_pylmesh(const std::string& filepath) {
+    std::vector<std::string> candidates;
+    if (std::filesystem::exists(".venv/bin/python")) {
+        candidates.push_back(std::filesystem::absolute(".venv/bin/python").string());
+    }
+    if (std::filesystem::exists("../.venv/bin/python")) {
+        candidates.push_back(std::filesystem::absolute("../.venv/bin/python").string());
+    }
+    candidates.emplace_back("python3");
+    candidates.emplace_back("python");
+
+    std::string py_bin;
+    for (const std::string& cand : candidates) {
+        const std::string probe = shell_single_quote(cand) + " -c 'import pylmesh' >/dev/null 2>&1";
+        if (std::system(probe.c_str()) == 0) {
+            py_bin = cand;
+            break;
+        }
+    }
+
+    if (py_bin.empty()) {
+        std::cout << "pylmesh not found, skipping verification for " << filepath << '\n';
+        return true;
+    }
+
+    const std::string abs_path = std::filesystem::absolute(filepath).string();
+    const std::string py_code =
+        "import sys, pylmesh; "
+        "m = pylmesh.load_mesh(sys.argv[1]); "
+        "ok = (not m.is_empty()) and len(m.vertices) > 0 and len(m.faces) > 0; "
+        "print(f'pylmesh verify ok: {sys.argv[1]} (verts={len(m.vertices)}, faces={len(m.faces)}, normals={len(m.normals)})') if ok else print(f'error: pylmesh verify failed: empty mesh {sys.argv[1]}'); "
+        "sys.exit(0 if ok else 1)";
+
+    const std::string cmd = shell_single_quote(py_bin) + " -c " + shell_single_quote(py_code) + " " + shell_single_quote(abs_path);
+    return std::system(cmd.c_str()) == 0;
 }
 
 namespace {

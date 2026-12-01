@@ -13,7 +13,7 @@ cmake --build build -j
 
 ```bash
 uv venv .venv
-uv pip install --python .venv/bin/python caveclient cloud-volume numpy scipy
+uv pip install --python .venv/bin/python caveclient cloud-volume numpy scipy pylmesh
 ```
 
 ### 3. fetch a mesh & run mesh-teasar (recommended)
@@ -36,9 +36,8 @@ uv pip install --python .venv/bin/python caveclient cloud-volume numpy scipy
 ```bash
 ./build/neuromancers \
   --voxelize data/23P_864691135866586245_mesh.swc \
-  --vox-res 450 \
-  --out-vol data/23P_864691135866586245_voxel.nmv \
-  --out-obj data/23P_864691135866586245_voxel.obj \
+  --out-obj data/23P_864691135866586245.obj \
+  --out-glb data/23P_864691135866586245.glb \
   --compare-mesh data/23P_864691135866586245.nmm \
   --html data/23P_3d_viewer.html
 ```

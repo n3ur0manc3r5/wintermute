@@ -145,9 +145,13 @@ int run_voxel_pipeline(const std::string& input_path,
 
 int run_mesh_pipeline(const std::string& mesh_path,
                       const std::string& swc_path,
+                      bool swc_explicit,
+                      const std::string& out_obj_path,
+                      const std::string& out_glb_path,
                       const std::string& html_path,
                       const teasar::MeshTeasarParams& params,
-                      float rdp_epsilon_nm) {
+                      float rdp_epsilon_nm,
+                      bool verify_mesh) {
     const auto t0 = std::chrono::steady_clock::now();
 
     teasar::TriangleMesh mesh;
@@ -158,6 +162,36 @@ int run_mesh_pipeline(const std::string& mesh_path,
 
     std::cout << "loaded mesh " << mesh_path << ": verts=" << mesh.vertices.size()
               << ", faces=" << mesh.faces.size() << '\n';
+
+    if (!out_obj_path.empty()) {
+        if (!teasar::export_mesh_obj(out_obj_path, mesh)) {
+            std::cerr << "error: failed to write obj " << out_obj_path << '\n';
+            return EXIT_FAILURE;
+        }
+        std::cout << "exported obj: " << std::filesystem::absolute(out_obj_path).string() << '\n';
+        if (verify_mesh && !teasar::verify_mesh_pylmesh(out_obj_path)) {
+            std::cerr << "error: pylmesh verification failed for " << out_obj_path << '\n';
+            return EXIT_FAILURE;
+        }
+    }
+
+    if (!out_glb_path.empty()) {
+        if (!teasar::export_mesh_glb(out_glb_path, mesh)) {
+            std::cerr << "error: failed to write glb " << out_glb_path << '\n';
+            return EXIT_FAILURE;
+        }
+        std::cout << "exported glb: " << std::filesystem::absolute(out_glb_path).string() << '\n';
+        if (verify_mesh && !teasar::verify_mesh_pylmesh(out_glb_path)) {
+            std::cerr << "error: pylmesh verification failed for " << out_glb_path << '\n';
+            return EXIT_FAILURE;
+        }
+    }
+
+    if (!swc_explicit && html_path.empty() && (!out_obj_path.empty() || !out_glb_path.empty())) {
+        const auto t1 = std::chrono::steady_clock::now();
+        std::cout << "timing: convert=" << std::chrono::duration<double>(t1 - t0).count() << "s\n";
+        return EXIT_SUCCESS;
+    }
 
     teasar::MeshSkeletonStats stats;
     const std::vector<teasar::SkeletonNode> raw_skel = teasar::extract_mesh_skeleton(mesh, params, &stats);
@@ -220,12 +254,14 @@ int run_mesh_pipeline(const std::string& mesh_path,
 int run_voxelize_pipeline(const std::string& swc_in_path,
                           const std::string& out_vol_path,
                           const std::string& out_obj_path,
+                          const std::string& out_glb_path,
                           const std::string& html_path,
                           const std::string& compare_gt_path,
                           const std::string& compare_mesh_path,
                           const std::string& render_ppm_path,
                           float focus_soma_um,
-                          const teasar::VoxelizerParams& vparams) {
+                          const teasar::VoxelizerParams& vparams,
+                          bool verify_mesh) {
     const auto t0 = std::chrono::steady_clock::now();
 
     std::vector<SWCNode> swc;
@@ -258,7 +294,7 @@ int run_voxelize_pipeline(const std::string& swc_in_path,
                   << ", dice=" << ov.dice << ", iou=" << ov.iou
                   << ", recall=" << ov.recall << ", precision=" << ov.precision << '\n';
     } else if (need_volume) {
-        if (focus_soma_um > 0.0f && out_vol_path.empty() && out_obj_path.empty() && !swc.empty()) {
+        if (focus_soma_um > 0.0f && out_vol_path.empty() && out_obj_path.empty() && out_glb_path.empty() && !swc.empty()) {
             const teasar::Vec3f sc{swc[0].x * 1000.0f, swc[0].y * 1000.0f, swc[0].z * 1000.0f};
             if (!teasar::rasterize_swc_roi_grid(swc, vparams, sc, focus_soma_um * 850.0f, recon_grid, recon_meta, recon_sdf)) {
                 std::cerr << "error: failed to rasterize swc roi\n";
@@ -288,7 +324,7 @@ int run_voxelize_pipeline(const std::string& swc_in_path,
     }
 
     teasar::TriangleMesh iso_mesh;
-    if (!out_obj_path.empty() || !render_ppm_path.empty() || !html_path.empty()) {
+    if (!out_obj_path.empty() || !out_glb_path.empty() || !render_ppm_path.empty() || !html_path.empty()) {
         if (use_hybrid_mesh) {
             iso_mesh = teasar::build_hybrid_neuron_mesh(swc, vparams);
             std::cout << "hybrid surface mesh: verts=" << iso_mesh.vertices.size()
@@ -306,6 +342,22 @@ int run_voxelize_pipeline(const std::string& swc_in_path,
             return EXIT_FAILURE;
         }
         std::cout << "exported obj: " << std::filesystem::absolute(out_obj_path).string() << '\n';
+        if (verify_mesh && !teasar::verify_mesh_pylmesh(out_obj_path)) {
+            std::cerr << "error: pylmesh verification failed for " << out_obj_path << '\n';
+            return EXIT_FAILURE;
+        }
+    }
+
+    if (!out_glb_path.empty()) {
+        if (!teasar::export_mesh_glb(out_glb_path, iso_mesh)) {
+            std::cerr << "error: failed to write glb " << out_glb_path << '\n';
+            return EXIT_FAILURE;
+        }
+        std::cout << "exported glb: " << std::filesystem::absolute(out_glb_path).string() << '\n';
+        if (verify_mesh && !teasar::verify_mesh_pylmesh(out_glb_path)) {
+            std::cerr << "error: pylmesh verification failed for " << out_glb_path << '\n';
+            return EXIT_FAILURE;
+        }
     }
 
     teasar::TriangleMesh ref_mesh;
@@ -356,12 +408,15 @@ int main(int argc, char** argv) {
     std::string mesh_path;
     std::string voxelize_swc_path;
     std::string swc_path = "neuron_skeleton.swc";
+    bool swc_explicit = false;
     std::string html_path;
     std::string out_vol_path;
     std::string out_obj_path;
+    std::string out_glb_path;
     std::string compare_gt_path;
     std::string compare_mesh_path;
     std::string render_ppm_path;
+    bool verify_mesh = true;
 
     teasar::TeasarParams vparams;
     vparams.pdrf_scale = 5000.0f;
@@ -380,10 +435,15 @@ int main(int argc, char** argv) {
         if (arg == "--input" && i + 1 < argc) input_path = argv[++i];
         else if (arg == "--mesh" && i + 1 < argc) mesh_path = argv[++i];
         else if (arg == "--voxelize" && i + 1 < argc) voxelize_swc_path = argv[++i];
-        else if (arg == "--swc" && i + 1 < argc) swc_path = argv[++i];
+        else if (arg == "--swc" && i + 1 < argc) {
+            swc_path = argv[++i];
+            swc_explicit = true;
+        }
         else if (arg == "--html" && i + 1 < argc) html_path = argv[++i];
         else if (arg == "--out-vol" && i + 1 < argc) out_vol_path = argv[++i];
         else if (arg == "--out-obj" && i + 1 < argc) out_obj_path = argv[++i];
+        else if (arg == "--out-glb" && i + 1 < argc) out_glb_path = argv[++i];
+        else if (arg == "--no-verify") verify_mesh = false;
         else if (arg == "--compare-gt" && i + 1 < argc) compare_gt_path = argv[++i];
         else if (arg == "--compare-mesh" && i + 1 < argc) compare_mesh_path = argv[++i];
         else if (arg == "--render-ppm" && i + 1 < argc) render_ppm_path = argv[++i];
@@ -428,24 +488,34 @@ int main(int argc, char** argv) {
         return run_voxelize_pipeline(voxelize_swc_path,
                                      out_vol_path,
                                      out_obj_path,
+                                     out_glb_path,
                                      html_path,
                                      compare_gt_path,
                                      compare_mesh_path,
                                      render_ppm_path,
                                      focus_soma_um,
-                                     voxparams);
+                                     voxparams,
+                                     verify_mesh);
     }
     if (!mesh_path.empty()) {
-        return run_mesh_pipeline(mesh_path, swc_path, html_path, mparams, rdp_epsilon_nm);
+        return run_mesh_pipeline(mesh_path,
+                                 swc_path,
+                                 swc_explicit,
+                                 out_obj_path,
+                                 out_glb_path,
+                                 html_path,
+                                 mparams,
+                                 rdp_epsilon_nm,
+                                 verify_mesh);
     }
     if (!input_path.empty()) {
         return run_voxel_pipeline(input_path, swc_path, html_path, vparams, rdp_epsilon_nm);
     }
 
     std::cerr << "usage:\n"
-              << "  neuromancers --mesh <file.nmm> --swc <out.swc> [--inv-scale 2.0] [--inv-const 1800] [--rdp 500]\n"
+              << "  neuromancers --mesh <file.nmm> [--swc <out.swc>] [--out-obj out.obj] [--out-glb out.glb] [--no-verify]\n"
               << "  neuromancers --input <file.nmv> --swc <out.swc> [--inv-scale 1.8] [--inv-const 2200] [--rdp 500]\n"
               << "  neuromancers --voxelize <in.swc> [--vox-res 500] [--out-vol out.nmv] [--out-obj out.obj] "
-              << "[--compare-gt gt.nmv] [--compare-mesh gt.nmm] [--render-ppm out.ppm]\n";
+              << "[--out-glb out.glb] [--compare-gt gt.nmv] [--compare-mesh gt.nmm] [--render-ppm out.ppm] [--no-verify]\n";
     return EXIT_FAILURE;
 }

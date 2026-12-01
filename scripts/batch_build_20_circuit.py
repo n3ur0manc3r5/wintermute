@@ -91,7 +91,11 @@ def load_obj_mesh(path: str):
                 verts.append((float(p[1]), float(p[2]), float(p[3])))
             elif line.startswith("f "):
                 p = line.split()
-                faces.append((int(p[1]) - 1, int(p[2]) - 1, int(p[3]) - 1))
+                faces.append((
+                    int(p[1].split("/")[0]) - 1,
+                    int(p[2].split("/")[0]) - 1,
+                    int(p[3].split("/")[0]) - 1,
+                ))
     v = np.array(verts, dtype=np.float32)
     fl = np.array(faces, dtype=np.uint32)
     return v, fl

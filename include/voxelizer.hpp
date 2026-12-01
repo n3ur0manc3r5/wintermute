@@ -65,6 +65,10 @@ TriangleMesh build_hybrid_neuron_mesh(const std::vector<SWCNode>& swc,
 
 bool export_mesh_obj(const std::string& filepath, const TriangleMesh& mesh);
 
+bool export_mesh_glb(const std::string& filepath, const TriangleMesh& mesh);
+
+bool verify_mesh_pylmesh(const std::string& filepath);
+
 bool export_mesh_webgl_html(const std::string& filepath,
                             const TriangleMesh& recon_mesh,
                             const std::vector<SWCNode>& swc,

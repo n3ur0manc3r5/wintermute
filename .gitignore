@@ -8,6 +8,7 @@ __pycache__/
 *.nmv
 *.nmm
 *.obj
+*.glb
 *.ppm
 *.png
 *.html
